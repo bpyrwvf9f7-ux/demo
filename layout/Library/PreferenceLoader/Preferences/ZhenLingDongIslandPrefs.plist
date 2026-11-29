@@ -1,0 +1,9 @@
+{
+    entry = {
+        bundle = ZhenLingDongIslandPrefs;
+        cell = PSLinkCell;
+        detail = RootListController;
+        isController = 1;
+        label = "真灵动岛";
+    };
+}
