@@ -3,7 +3,7 @@
 #import <notify.h>
 
 static NSString *const kZLDPath = @"/var/mobile/Library/Preferences/com.zhenlingdongisland.plist";
-static NSString *const kZLDChangedNotification = "com.zhenlingdongisland/ReloadPrefs";
+static const char *const kZLDChangedNotification = "com.zhenlingdongisland/ReloadPrefs";
 
 // 应用列表(私有框架, 运行时解析)
 @interface LSApplicationProxy : NSObject
@@ -116,8 +116,9 @@ static NSString *const kZLDChangedNotification = "com.zhenlingdongisland/ReloadP
                                                           set:@selector(setPreferenceValue:specifier:)
                                                           get:@selector(readPreferenceValue:)
                                                        detail:nil
-                                                         cell:PSMultiValueSpecifier
+                                                         cell:0
                                                          edit:nil];
+    [spec setProperty:@"PSMultiValueSpecifier" forKey:@"cell"];
     [spec setProperty:key forKey:@"key"];
     [spec setProperty:values forKey:@"values"];
     [spec setProperty:titles forKey:@"titles"];
