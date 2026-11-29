@@ -393,6 +393,9 @@ void ZLDApertureSetTapHandler(void (^handler)(NSString *bundleID)) {
 @property (nonatomic, strong) ZLDProvider *secondaryContentViewProvider;
 @property (nonatomic, strong) ZLDProvider *actionContentViewProvider;
 @property (nonatomic, strong) id clientStorage;
+@property (nonatomic, copy) NSString *elementTitle;
+@property (nonatomic, copy) NSString *elementBody;
+@property (nonatomic, copy) NSString *elementBundleID;
 @end
 
 @implementation ZLDElement
@@ -460,6 +463,23 @@ void ZLDApertureSetTapHandler(void (^handler)(NSString *bundleID)) {
 - (BOOL)shouldSuppressElementWhileOnCoversheet { return NO; }
 - (BOOL)shouldSuppressElementWhilePresentingAppWithBundleId:(id)bid { return NO; }
 - (BOOL)shouldSuppressElement:(id)a allowsSuppressionForSystemChromeSuppression:(BOOL)b { return NO; }
+
+// 行为/可见性标记：管理器据此把元素归入 alert/activity 可见队列，否则断言虽注册但不创建 VC、不取视图
+- (BOOL)hasActivityBehavior { return YES; }
+- (BOOL)hasAlertBehavior { return YES; }
+- (BOOL)hasIndicatorBehavior { return NO; }
+- (BOOL)presentable { return YES; }
+- (BOOL)isAlerting { return YES; }
+- (BOOL)isMinimalPresentationPossible { return YES; }
+- (BOOL)isInteractiveDismissalEnabled { return YES; }
+- (BOOL)canRequestAlertingAssertion { return YES; }
+- (BOOL)preventsAutomaticDismissal { return NO; }
+- (BOOL)isAutomaticallyInvalidatable { return YES; }
+- (NSString *)activityDescription { return self.elementTitle ?: @""; }
+- (NSString *)associatedAppBundleIdentifier { return self.elementBundleID; }
+- (void)setAlerting:(BOOL)alerting { }
+- (void)setAffiliatedWithSessionMonitor:(BOOL)flag { }
+- (BOOL)isAffiliatedWithSessionMonitor { return NO; }
 - (void)handleElementViewEvent:(id)event {
     ZLDALog(@"[sa] handleElementViewEvent %@", [event class]);
 }
@@ -611,6 +631,9 @@ static id ZLDResolveManager(void) {
 
 static void ZLDFillElement(ZLDElement *el, NSString *title, NSString *message,
                            NSString *bundleID, NSString *appName, UIImage *icon) {
+    el.elementTitle = title;
+    el.elementBody = message;
+    el.elementBundleID = bundleID;
     ZLDProvider *primary = el.primaryContentViewProvider;
     [primary.view applyIcon:icon appName:appName title:title body:message bundleID:bundleID role:1];
 
@@ -728,6 +751,38 @@ BOOL ZLDAperturePresent(NSString *title, NSString *message, NSString *bundleID,
     sElement = el;
     sAssertion = assertion;
     ZLDALog(@"[sa] 注册成功 assertion=%@", ZLDDescribe(assertion));
+
+    id mgr = manager;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @try {
+            id reg = ZLDASend0(mgr, @"registeredElements");
+            id vcs = ZLDASend0(mgr, @"orderedElementViewControllers");
+            SEL svc = NSSelectorFromString(@"elementViewControllerForElement:");
+            id vc = [mgr respondsToSelector:svc]
+                ? ((id (*)(id, SEL, id))objc_msgSend)(mgr, svc, el) : nil;
+            ZLDALog(@"[probe] 注册元素数=%@ 可见VC数=%@ 本元素VC=%@",
+                    reg ? @([reg count]) : @(-1),
+                    vcs ? @([vcs count]) : @(-1),
+                    ZLDDescribe(vc));
+            if (vc) {
+                id ev = ZLDASend0(vc, @"_elementView");
+                id cv = ZLDASend0(vc, @"_contentView");
+                ZLDALog(@"[probe] VC elementView=%@ contentView=%@", ZLDDescribe(ev), ZLDDescribe(cv));
+                if ([ev isKindOfClass:[UIView class]]) {
+                    UIView *v = (UIView *)ev;
+                    ZLDALog(@"[probe] elementView frame=%@ hidden=%d subviews=%ld",
+                            NSStringFromCGRect(v.frame), (int)[v isHidden], (long)v.subviews.count);
+                }
+                if ([cv isKindOfClass:[UIView class]]) {
+                    UIView *v = (UIView *)cv;
+                    ZLDALog(@"[probe] contentView frame=%@ hidden=%d subviews=%ld",
+                            NSStringFromCGRect(v.frame), (int)[v isHidden], (long)v.subviews.count);
+                }
+            }
+        } @catch (NSException *ex) {
+            ZLDALog(@"[probe] 诊断异常 %@", ex.reason);
+        }
+    });
 
     [sDismissTimer invalidate];
     sDismissTimer = [NSTimer scheduledTimerWithTimeInterval:ZLDADuration()
