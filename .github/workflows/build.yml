@@ -9,7 +9,7 @@ on:
 jobs:
   build:
     # arm64e 切片需要 Apple 的 clang/ld64，因此使用 macOS runner
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
