@@ -354,7 +354,12 @@ void ZLDApertureSetTapHandler(void (^handler)(NSString *bundleID)) {
 - (UIView *)contentView { return self.view; }
 - (UIView *)view { return _view; }
 - (UIView *)providedContentView { return self.view; }
+- (UIView *)providedView {
+    ZLDALog(@"[probe] provider.providedView frame=%@", NSStringFromCGRect(self.view.frame));
+    return self.view;
+}
 - (UIView *)contentViewProvider { return self.view; }
+- (id)elementViewProvider { return self.view; }
 - (CGFloat)priority { return 1.0; }
 - (BOOL)isContentProvider { return YES; }
 
@@ -441,9 +446,17 @@ void ZLDApertureSetTapHandler(void (^handler)(NSString *bundleID)) {
 - (id)elementViewProvider { return self.primaryContentViewProvider; }
 - (id)_elementViewProvider { return self.primaryContentViewProvider; }
 - (id)viewProvider { return self.primaryContentViewProvider; }
+- (UIView *)leadingView { return self.leadingContentViewProvider.view; }
+- (UIView *)trailingView { return self.trailingContentViewProvider.view; }
+- (UIView *)minimalView { return self.minimalContentViewProvider.view; }
+- (UIView *)primaryView { return self.primaryContentViewProvider.view; }
 - (id)layoutSpecifyingOverrider { return self; }
 - (NSInteger)minimumSupportedLayoutMode { return _minSupportedLayoutMode; }
 - (NSInteger)maximumSupportedLayoutMode { return _maxSupportedLayoutMode; }
+- (CGFloat)fixedHeightForElementView:(UIView *)v { return 34.0; }
+- (NSInteger)layoutModeForElementView:(UIView *)v { return self.layoutMode; }
+- (BOOL)elementViewShouldCenterProvidedContent:(UIView *)v { return YES; }
+- (BOOL)isMinimalViewIsolatedForElementView:(UIView *)v { return YES; }
 - (BOOL)shouldSuppressElementWhileOnCoversheet { return NO; }
 - (BOOL)shouldSuppressElementWhilePresentingAppWithBundleId:(id)bid { return NO; }
 - (BOOL)shouldSuppressElement:(id)a allowsSuppressionForSystemChromeSuppression:(BOOL)b { return NO; }
