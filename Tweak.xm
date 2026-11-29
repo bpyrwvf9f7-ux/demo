@@ -5,8 +5,7 @@
 // 流程:
 //   1. 动态 hook 通知展示入口(按方法特征匹配, 不依赖固定方法名)
 //   2. 仅处理「设置中勾选过的应用」, 提取标题 / 正文 / bundleID
-//   3. 交给系统原生灵动岛通道(对接点见 ZLDIslandPresenter)
-//      —— 本插件不绘制任何自定义胶囊视图; 通道未命中时回退系统原横幅
+//   3. 交给系统灵动岛(Aperture)元素注册层; 注册失败回退系统原横幅
 //   4. 诊断日志与私有接口探测写入 /var/mobile/Library/Logs/ZhenLingDongIsland/
 // ============================================================================
 
@@ -16,6 +15,7 @@
 #import <objc/message.h>
 #import <notify.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import "ZLDIslandAperture.h"
 
 static NSString *const kZLDPath = @"/var/mobile/Library/Preferences/com.zhenlingdongisland.plist";
 static NSString *const kZLDLogDir = @"/var/mobile/Library/Logs/ZhenLingDongIsland";
@@ -97,7 +97,6 @@ static const char *const kZLDChangedNotification = "com.zhenlingdongisland/Reloa
 }
 
 + (void)reload {
-    // 每次读取直接解析 plist, 这里保留接口便于后续加缓存
 }
 
 + (BOOL)enabled {
@@ -182,7 +181,68 @@ static NSString *ZLDStringFromObject(id object, NSArray<NSString *> *selectors) 
     return nil;
 }
 
-#pragma mark - 原生灵动岛 presenter(对接点, 不自绘)
+// 去掉零宽/占位/不可见字符, 清洗后无内容则返回 nil
+static NSString *ZLDVisibleText(NSString *s) {
+    if (!s) return nil;
+    NSMutableString *out = [NSMutableString string];
+    for (NSUInteger i = 0; i < s.length; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (c == 0x200B || c == 0x200C || c == 0x200D || c == 0xFEFF ||
+            c == 0x00A0 || c == 0x3164 || c == 0x3163) continue;
+        [out appendFormat:@"%C", c];
+    }
+    NSString *r = [out stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return r.length ? r : nil;
+}
+
+#pragma mark - 应用信息
+
+static NSString *ZLDAppName(NSString *bundleID) {
+    if (!bundleID) return @"通知";
+    NSString *n = nil;
+    @try {
+        Class ls = NSClassFromString(@"LSApplicationProxy");
+        SEL sel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+        if (ls && [ls respondsToSelector:sel]) {
+            id proxy = ((id (*)(id, SEL, id))objc_msgSend)(ls, sel, bundleID);
+            n = [proxy valueForKey:@"localizedName"];
+        }
+    } @catch (__unused NSException *e) {}
+    return n.length ? n : bundleID;
+}
+
+static UIImage *ZLDAppIcon(NSString *bundleID) {
+    if (!bundleID) return nil;
+    @try {
+        Class ls = NSClassFromString(@"LSApplicationProxy");
+        SEL sel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+        if (ls && [ls respondsToSelector:sel]) {
+            id proxy = ((id (*)(id, SEL, id))objc_msgSend)(ls, sel, bundleID);
+            id icon = [proxy valueForKey:@"icon"];
+            if ([icon isKindOfClass:[UIImage class]]) return icon;
+            if (icon) {
+                id img = [icon valueForKey:@"image"];
+                if ([img isKindOfClass:[UIImage class]]) return img;
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
+static void ZLDOpenApp(NSString *bundleID) {
+    if (bundleID.length == 0) return;
+    @try {
+        id ws = ((id (*)(id, SEL))objc_msgSend)(NSClassFromString(@"LSApplicationWorkspace"),
+                                               NSSelectorFromString(@"defaultWorkspace"));
+        SEL sel = NSSelectorFromString(@"openApplicationWithBundleID:");
+        if ([ws respondsToSelector:sel]) {
+            ((BOOL (*)(id, SEL, id))objc_msgSend)(ws, sel, bundleID);
+            [ZLDLogger log:@"[tap] 打开 %@", bundleID];
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+#pragma mark - 上岛展示
 
 @interface ZLDIslandPresenter : NSObject
 + (void)presentTitle:(NSString *)title message:(NSString *)message bundleID:(NSString *)bundleID;
@@ -192,10 +252,14 @@ static NSString *ZLDStringFromObject(id object, NSArray<NSString *> *selectors) 
 @implementation ZLDIslandPresenter
 
 + (void)presentTitle:(NSString *)title message:(NSString *)message bundleID:(NSString *)bundleID {
-    // 原生通道对接点: iOS 未开放把普通通知投递进灵动岛的公开 API。
-    // 私有 presenter / Live Activity 类名与 selector 需按 api.txt 在设备上核对后补全。
-    // 补全前不绘制任何自定义视图, 通知回退系统原横幅。
-    [ZLDLogger log:@"presenter 待对接 | bid=%@ title=%@ message=%@", bundleID, title, message];
+    NSString *appName = ZLDAppName(bundleID);
+    UIImage *icon = ZLDAppIcon(bundleID);
+    BOOL ok = ZLDAperturePresent(title ?: @"", message ?: @"", bundleID, appName, icon);
+    if (!ok) {
+        [ZLDLogger log:@"[present] 系统岛注册未成功, 本次回退横幅 | bid=%@", bundleID];
+    } else {
+        [ZLDLogger log:@"[present] 已提交系统岛 | bid=%@", bundleID];
+    }
 }
 
 + (void)probeAPI {
@@ -206,15 +270,29 @@ static NSString *ZLDStringFromObject(id object, NSArray<NSString *> *selectors) 
             [[UIDevice currentDevice] model],
             [[UIDevice currentDevice] systemVersion]];
 
-        NSArray *frameworks = [[NSFileManager defaultManager]
-            contentsOfDirectoryAtPath:@"/System/Library/PrivateFrameworks" error:NULL];
-        for (NSString *framework in frameworks) {
-            if ([framework.lowercaseString containsString:@"island"]) {
-                [output appendFormat:@"framework: %@\n", framework];
+        // 候选系统岛管理器/控制器类是否存在
+        NSArray *candidateClasses = @[
+            @"SAUISystemApertureManager", @"SAUISystemApertureElementSourceManager",
+            @"SBSystemApertureController", @"SBSystemApertureViewController",
+            @"SAUIElementViewController", @"SAUISystemApertureElementSource",
+            @"SAUISystemApertureElementObserver", @"SAUIElementViewProvider"
+        ];
+        for (NSString *name in candidateClasses) {
+            Class c = NSClassFromString(name);
+            [output appendFormat:@"[class] %@ -> %@\n", name, c ? @"存在" : @"不存在"];
+            if (!c) continue;
+            unsigned int n = 0;
+            Method *im = class_copyMethodList(c, &n);
+            [output appendString:@"  - "];
+            for (unsigned int i = 0; i < n; i++) {
+                [output appendFormat:@"%@ ", NSStringFromSelector(method_getName(im[i]))];
             }
+            free(im);
+            [output appendString:@"\n"];
         }
-        [output appendString:@"\n"];
 
+        // 全量类扫描: 关键字覆盖 island / aperture / burger / breadcrumb / pill / saui
+        NSArray *keywords = @[@"island", @"aperture", @"burger", @"breadcrumb", @"pill", @"saui"];
         int classCount = objc_getClassList(NULL, 0);
         if (classCount > 0) {
             Class *classes = (Class *)malloc(sizeof(Class) * classCount);
@@ -223,13 +301,16 @@ static NSString *ZLDStringFromObject(id object, NSArray<NSString *> *selectors) 
                 NSMutableArray<NSString *> *names = [NSMutableArray array];
                 for (int i = 0; i < classCount; i++) {
                     NSString *name = NSStringFromClass(classes[i]);
-                    if ([name.lowercaseString containsString:@"island"]) [names addObject:name];
+                    NSString *lower = name.lowercaseString;
+                    for (NSString *kw in keywords) {
+                        if ([lower containsString:kw]) { [names addObject:name]; break; }
+                    }
                 }
                 free(classes);
 
                 [names sortUsingSelector:@selector(compare:)];
                 for (NSString *name in names) {
-                    Class cls = objc_getClass(name.UTF8String);
+                    Class cls = NSClassFromString(name);
                     [output appendFormat:@"\nclass %@\n", name];
                     unsigned int methodCount = 0;
                     Method *methods = class_copyMethodList(cls, &methodCount);
@@ -240,6 +321,8 @@ static NSString *ZLDStringFromObject(id object, NSArray<NSString *> *selectors) 
                 }
             }
         }
+
+        [output appendString:ZLDApertureProbeText()];
 
         NSError *error = nil;
         [output writeToFile:kZLDApiFile atomically:YES encoding:NSUTF8StringEncoding error:&error];
@@ -261,17 +344,17 @@ static NSString *ZLDStringFromObject(id object, NSArray<NSString *> *selectors) 
         if (![ZLDConfig enabled] || !request) return;
 
         id content = ZLDObjectValue(request, @[@"content"]);
-        NSString *title = ZLDStringFromObject(content, @[@"title", @"header"]);
-        NSString *message = ZLDStringFromObject(content, @[@"message", @"body"]);
-        if (message.length == 0) message = ZLDStringFromObject(content, @[@"subtitle"]);
+        NSString *title = ZLDVisibleText(ZLDStringFromObject(content, @[@"title", @"header"]));
+        NSString *message = ZLDVisibleText(ZLDStringFromObject(content, @[@"message", @"body"]));
+        if (message.length == 0) message = ZLDVisibleText(ZLDStringFromObject(content, @[@"subtitle"]));
         if (message.length == 0) { message = title; title = nil; }
         if (message.length == 0) return;
         if (title.length == 0) title = @"新通知";
 
-        NSString *bundleID = ZLDStringFromObject(request,
+        NSString *bundleID = ZLDVisibleText(ZLDStringFromObject(request,
             @[@"bundleIdentifier", @"sectionIdentifier",
-              @"topIconBundleIdentifier", @"applicationBundleIdentifier"]);
-        if (bundleID.length == 0) bundleID = ZLDStringFromObject(content, @[@"bundleIdentifier"]);
+              @"topIconBundleIdentifier", @"applicationBundleIdentifier"]));
+        if (bundleID.length == 0) bundleID = ZLDVisibleText(ZLDStringFromObject(content, @[@"bundleIdentifier"]));
         if (bundleID.length == 0) {
             [ZLDLogger log:@"未取到 bundleID, 跳过该通知"];
             return;
@@ -373,6 +456,57 @@ static void ZLDInstallNotificationHooks(void) {
     }
 }
 
+#pragma mark - 系统岛宿主抓取
+
+static BOOL ZLDClassDeclaresSelector(Class c, SEL sel) {
+    unsigned int n = 0;
+    Method *ms = class_copyMethodList(c, &n);
+    BOOL found = NO;
+    for (unsigned int i = 0; i < n; i++) {
+        if (method_getName(ms[i]) == sel) { found = YES; break; }
+    }
+    free(ms);
+    return found;
+}
+
+static void ZLDInstallApertureHooks(void) {
+    Class vc = NSClassFromString(@"SBSystemApertureViewController");
+    if (!vc) {
+        [ZLDLogger log:@"[sa] 本机没有 SBSystemApertureViewController"];
+        return;
+    }
+    [ZLDLogger log:@"[sa] 已找到 SBSystemApertureViewController"];
+
+    for (NSString *selName in @[@"viewDidLoad", @"viewDidLayoutSubviews",
+                                 @"viewWillLayoutSubviews", @"layoutSubviews"]) {
+        SEL sel = NSSelectorFromString(selName);
+        if (!ZLDClassDeclaresSelector(vc, sel)) continue;
+        Method m = class_getInstanceMethod(vc, sel);
+        if (!m) continue;
+        IMP orig = method_getImplementation(m);
+
+        IMP block = imp_implementationWithBlock(^(id self) {
+            ZLDApertureNoteHost(self);
+            if (orig) ((void (*)(id, SEL))orig)(self, sel);
+        });
+        method_setImplementation(m, block);
+        [ZLDLogger log:@"[sa] hook 宿主 %@", selName];
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        id app = [UIApplication sharedApplication];
+        for (NSString *sel in @[@"systemApertureControllerForMainDisplay",
+                                @"_systemApertureControllerForMainDisplay"]) {
+            SEL s2 = NSSelectorFromString(sel);
+            if (![app respondsToSelector:s2]) continue;
+            id c = ((id (*)(id, SEL))objc_msgSend)(app, s2);
+            [ZLDLogger log:@"[sa] app.%@ -> %@", sel, c ? NSStringFromClass([c class]) : @"nil"];
+            if (c) ZLDApertureNoteHost(c);
+        }
+    });
+}
+
 #pragma mark - 设置变化监听
 
 static void ZLDPreferencesCallback(CFNotificationCenterRef center, void *observer,
@@ -397,7 +531,17 @@ static void ZLDInstallObservers(void) {
     @autoreleasepool {
         [ZLDLogger setup];
         [ZLDLogger log:@"真灵动岛 已加载到 %@", [[NSBundle mainBundle] bundleIdentifier]];
+
+        // 岛内点击动作: 0 默认(打开 App) / 1 快捷回复(收起) / 2 忽略(无操作)
+        ZLDApertureSetTapHandler(^(NSString *bundleID) {
+            NSInteger action = [ZLDConfig tapAction];
+            if (action == 2) return;
+            if (action == 1) { ZLDApertureDismiss(); return; }
+            ZLDOpenApp(bundleID);
+        });
+
         ZLDInstallNotificationHooks();
+        ZLDInstallApertureHooks();
         ZLDInstallObservers();
 
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),

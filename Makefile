@@ -15,9 +15,9 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = ZhenLingDongIsland
 
-ZhenLingDongIsland_FILES = Tweak.xm
+ZhenLingDongIsland_FILES = Tweak.xm ZLDIslandAperture.mm
 ZhenLingDongIsland_CFLAGS = -fobjc-arc -Wno-unused-parameter -Wno-deprecated-declarations
-ZhenLingDongIsland_FRAMEWORKS = Foundation UIKit CoreGraphics
+ZhenLingDongIsland_FRAMEWORKS = Foundation UIKit CoreGraphics QuartzCore
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
