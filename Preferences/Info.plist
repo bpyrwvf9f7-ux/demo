@@ -1,9 +1,0 @@
-{
-    CFBundleIdentifier = "com.zhenlingdongisland.prefs";
-    CFBundleExecutable = "ZhenLingDongIslandPrefs";
-    CFBundleName = "ZhenLingDongIslandPrefs";
-    CFBundlePackageType = BNDL;
-    CFBundleShortVersionString = "1.0.0";
-    CFBundleVersion = "1.0.0";
-    NSPrincipalClass = "RootListController";
-}

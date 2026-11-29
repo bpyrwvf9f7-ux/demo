@@ -16,14 +16,14 @@
 // 私有框架类不导入头文件, 全部运行时解析, 保证编译期不依赖 class-dump 结果
 @class BBBulletin;
 
-static NSString *const ZLDDefaultsIdentifier = @"com.zhenlingdongisland";
+static NSString *const kZLDPath = @"/var/mobile/Library/Preferences/com.zhenlingdongisland.plist";
 static NSString *const ZLDPrefsChangedNotification = @"com.zhenlingdongisland/ReloadPrefs";
 
 // ----------------------------------------------------------------------------
-// 设置读取(与 Preferences 包使用同一 suite)
+// 设置读取(与 Preferences 包读写同一份 plist)
 // ----------------------------------------------------------------------------
 @interface ZLDConfig : NSObject
-+ (NSUserDefaults *)defaults;
++ (NSDictionary *)prefs;
 + (void)reload;
 + (BOOL)enabled;
 + (NSInteger)style;                 // 0 标准 / 1 紧凑 / 2 迷你
@@ -40,69 +40,68 @@ static NSString *const ZLDPrefsChangedNotification = @"com.zhenlingdongisland/Re
 
 @implementation ZLDConfig
 
-+ (NSUserDefaults *)defaults {
-    return [[NSUserDefaults alloc] initWithSuiteName:ZLDDefaultsIdentifier];
++ (NSDictionary *)prefs {
+    return [NSDictionary dictionaryWithContentsOfFile:kZLDPath] ?: @{};
 }
 
 + (void)reload {
-    // suite defaults 在每次读取时同步; 这里保留接口, 便于后续加内存缓存
-    [self.defaults synchronize];
+    // 每次读取直接解析 plist 文件, 这里保留接口便于后续加内存缓存
 }
 
 + (BOOL)enabled {
-    id v = [self.defaults objectForKey:@"enabled"];
+    id v = [self.prefs objectForKey:@"enabled"];
     return v ? [v boolValue] : YES;
 }
 
 + (NSInteger)style {
-    id v = [self.defaults objectForKey:@"style"];
+    id v = [self.prefs objectForKey:@"style"];
     return v ? [v integerValue] : 2; // 默认迷你
 }
 
 + (NSInteger)tapAction {
-    id v = [self.defaults objectForKey:@"tapAction"];
+    id v = [self.prefs objectForKey:@"tapAction"];
     return v ? [v integerValue] : 0;
 }
 
 + (NSInteger)pullAction {
-    id v = [self.defaults objectForKey:@"pullAction"];
+    id v = [self.prefs objectForKey:@"pullAction"];
     return v ? [v integerValue] : 1;
 }
 
 + (BOOL)disableLandscape {
-    id v = [self.defaults objectForKey:@"disableLandscape"];
+    id v = [self.prefs objectForKey:@"disableLandscape"];
     return v ? [v boolValue] : YES;
 }
 
 + (BOOL)hideAfterScroll {
-    id v = [self.defaults objectForKey:@"hideAfterScroll"];
+    id v = [self.prefs objectForKey:@"hideAfterScroll"];
     return v ? [v boolValue] : YES;
 }
 
 + (double)scrollSpeed {
-    id v = [self.defaults objectForKey:@"scrollSpeed"];
+    id v = [self.prefs objectForKey:@"scrollSpeed"];
     return v ? [v doubleValue] : 8.0;
 }
 
 + (double)dwellDuration {
-    id v = [self.defaults objectForKey:@"dwellDuration"];
+    id v = [self.prefs objectForKey:@"dwellDuration"];
     return v ? [v doubleValue] : 6.0;
 }
 
 + (BOOL)closeOnBackground {
-    id v = [self.defaults objectForKey:@"closeOnBackground"];
+    id v = [self.prefs objectForKey:@"closeOnBackground"];
     return v ? [v boolValue] : NO;
 }
 
 + (BOOL)shouldSuppressBanner {
     // 拦截后是否同时隐藏系统原横幅; 默认保留原横幅作为兜底
-    id v = [self.defaults objectForKey:@"suppressBanner"];
+    id v = [self.prefs objectForKey:@"suppressBanner"];
     return v ? [v boolValue] : NO;
 }
 
 + (BOOL)isAppSelected:(NSString *)bundleID {
     if (bundleID.length == 0) return NO;
-    NSArray *apps = [self.defaults arrayForKey:@"selectedApps"];
+    NSArray *apps = [self.prefs arrayForKey:@"selectedApps"];
     return apps ? [apps containsObject:bundleID] : NO;
 }
 

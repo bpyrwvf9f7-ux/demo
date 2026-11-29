@@ -1,0 +1,9 @@
+Package: com.zhenlingdongisland
+Name: 真灵动岛
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: 在系统设置中选择应用，将其通知投递到原生灵动岛展示
+Maintainer: zldisland
+Author: zldisland
+Section: Tweaks
+Depends: ellekit, preferenceloader

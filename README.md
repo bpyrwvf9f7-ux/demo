@@ -38,10 +38,10 @@ ZhenLingDongIsland/
 ├── Tweak.xm                         # 通知拦截 + 原生灵动岛对接点
 ├── Preferences/
 │   ├── Makefile                     # 设置包 bundle 编译
-│   ├── Info.plist
-│   ├── entry.plist                  # 设置项规格（开关 / 单选 / 滑块）
+│   ├── Resources/Info.plist
 │   ├── RootListController.h
-│   └── RootListController.m         # 动态加载已安装应用勾选列表
+│   └── RootListController.m         # 内建全部设置项 + 已安装应用勾选列表
+├── control                          # deb 包元信息
 ├── .github/workflows/build.yml      # GitHub Actions 云端打包
 └── README.md
 ```
@@ -55,16 +55,16 @@ ZhenLingDongIsland/
 3. 构建完成后在产物 `zhenlingdongisland-deb` 中下载 `.deb`。
 4. 用 Sileo / Filza 安装到越狱设备，注销 SpringBoard。
 
-> Actions 会自动安装 Theos、下载 iPhoneOS 16.5 SDK、按 rootless 方案打包。
+> Actions 使用 macOS runner（arm64e 切片需要 Apple clang/ld64），自动通过 Homebrew 安装 ldid、克隆 Theos，按 rootless 方案打包。
 
-### 本地编译（可选，macOS / Linux / WSL）
+### 本地编译（可选，macOS）
 
 ```bash
-export THEOS=/opt/theos
-# 安装 Theos 与 iPhoneOS16.5 SDK 到 $THEOS/sdks
+export THEOS=$HOME/theos
+# 安装 Theos 与 ldid(brew install ldid)
 
 cd ZhenLingDongIsland
-make package FINAL=1 THEOS_PACKAGE_SCHEME=rootless
+make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless ARCHS="arm64 arm64e"
 ```
 
 产物在 `packages/` 或 `build/` 目录。
@@ -126,7 +126,7 @@ class-dump -H /System/Library/PrivateFrameworks/ActivityKit.framework -o ./ak_he
 
 ### 4. 设置写入与刷新
 
-设置包与 Tweak 使用同一 `NSUserDefaults` suite：`com.zhenlingdongisland`。应用勾选变化后 `notify_post("com.zhenlingdongisland/ReloadPrefs")`，SpringBoard 内的 Tweak 通过 `notify_register_dispatch` 监听并重读设置。
+设置包与 Tweak 读写同一份 plist：`/var/mobile/Library/Preferences/com.zhenlingdongisland.plist`。应用勾选变化后 `notify_post("com.zhenlingdongisland/ReloadPrefs")`，SpringBoard 内的 Tweak 通过 `notify_register_dispatch` 监听并重读设置。
 
 ---
 

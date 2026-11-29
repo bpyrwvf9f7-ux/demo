@@ -2,42 +2,36 @@ name: Build rootless deb
 
 on:
   push:
-    branches: [ master, main ]
+    branches: [ main, master ]
   pull_request:
   workflow_dispatch:
 
-env:
-  THEOS: /opt/theos
-
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # arm64e 切片需要 Apple 的 clang/ld64，因此使用 macOS runner
+    runs-on: macos-14
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install system dependencies
+      - name: Install ldid
         run: |
-          sudo apt-get update
-          sudo apt-get install -y make clang git ldid dpkg curl xz-utils
+          brew install ldid || (
+            git clone --depth=1 --recursive https://github.com/ProcursusTeam/ldid.git /tmp/ldid &&
+            make -C /tmp/ldid -j4 &&
+            sudo cp /tmp/ldid/ldid /usr/local/bin/ldid
+          )
 
       - name: Setup Theos
         run: |
-          git clone --recursive https://github.com/theos/theos.git "$THEOS"
-          mkdir -p "$THEOS/sdks"
-          cd "$THEOS/sdks"
-          curl -L --fail -o iPhoneOS16.5.sdk.txz \
-            https://github.com/theos/sdks/raw/master/iPhoneOS16.5.sdk.txz
-          tar xjf iPhoneOS16.5.sdk.txz
-          rm -f iPhoneOS16.5.sdk.txz
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
 
       - name: Build rootless package
-        run: make package FINAL=1 THEOS_PACKAGE_SCHEME=rootless
+        run: make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless ARCHS="arm64 arm64e"
 
       - name: Upload deb artifact
         uses: actions/upload-artifact@v4
         with:
           name: zhenlingdongisland-deb
-          path: |
-            packages/*.deb
-            build/*.deb
+          path: packages/*.deb

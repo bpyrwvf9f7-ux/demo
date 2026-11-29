@@ -1,10 +1,11 @@
+include $(THEOS)/makefiles/common.mk
+
 BUNDLE_NAME = ZhenLingDongIslandPrefs
 
-$(BUNDLE_NAME)_FILES = RootListController.m
-$(BUNDLE_NAME)_CFLAGS = -fobjc-arc -Wno-unused-parameter
-$(BUNDLE_NAME)_FRAMEWORKS = Preferences Foundation UIKit
-$(BUNDLE_NAME)_PRIVATE_FRAMEWORKS = Preferences
-
-$(BUNDLE_NAME)_INSTALL_PATH = /Library/PreferenceLoader/Preferences
+ZhenLingDongIslandPrefs_FILES = RootListController.m
+ZhenLingDongIslandPrefs_CFLAGS = -fobjc-arc -Wno-unused-parameter
+ZhenLingDongIslandPrefs_FRAMEWORKS = UIKit Foundation
+ZhenLingDongIslandPrefs_LDFLAGS = -undefined dynamic_lookup
+ZhenLingDongIslandPrefs_INSTALL_PATH = /Library/PreferenceBundles
 
 include $(THEOS_MAKE_PATH)/bundle.mk
