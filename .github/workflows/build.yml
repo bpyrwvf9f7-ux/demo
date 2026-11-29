@@ -1,0 +1,43 @@
+name: Build rootless deb
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  THEOS: /opt/theos
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make clang git ldid dpkg curl xz-utils
+
+      - name: Setup Theos
+        run: |
+          git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          mkdir -p "$THEOS/sdks"
+          cd "$THEOS/sdks"
+          curl -L --fail -o iPhoneOS16.5.sdk.txz \
+            https://github.com/theos/sdks/raw/master/iPhoneOS16.5.sdk.txz
+          tar xjf iPhoneOS16.5.sdk.txz
+          rm -f iPhoneOS16.5.sdk.txz
+
+      - name: Build rootless package
+        run: make package FINAL=1 THEOS_PACKAGE_SCHEME=rootless
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhenlingdongisland-deb
+          path: |
+            packages/*.deb
+            build/*.deb
