@@ -5,17 +5,6 @@
 static NSString *const kZLDPath = @"/var/mobile/Library/Preferences/com.zhenlingdongisland.plist";
 static const char *const kZLDChangedNotification = "com.zhenlingdongisland/ReloadPrefs";
 
-// 应用列表(私有框架, 运行时解析)
-@interface LSApplicationProxy : NSObject
-@property(nonatomic, readonly) NSString *bundleIdentifier;
-@property(nonatomic, readonly) NSString *localizedName;
-@end
-
-@interface LSApplicationWorkspace : NSObject
-+ (instancetype)defaultWorkspace;
-- (NSArray *)allApplications;
-@end
-
 @implementation RootListController
 
 - (NSMutableDictionary *)prefsDict {
@@ -49,25 +38,11 @@ static const char *const kZLDChangedNotification = "com.zhenlingdongisland/Reloa
     notify_post(kZLDChangedNotification);
 }
 
-#pragma mark - 应用勾选读写
+#pragma mark - 应用入口副标题
 
-- (id)isAppEnabled:(PSSpecifier *)specifier {
-    NSString *bundleID = [specifier propertyForKey:@"bundleID"];
-    return @([[self selectedApps] containsObject:bundleID]);
-}
-
-- (void)setAppEnabled:(id)value specifier:(PSSpecifier *)specifier {
-    NSString *bundleID = [specifier propertyForKey:@"bundleID"];
-    NSMutableArray *apps = [self selectedApps];
-    if ([value boolValue]) {
-        if (![apps containsObject:bundleID]) [apps addObject:bundleID];
-    } else {
-        [apps removeObject:bundleID];
-    }
-    NSMutableDictionary *dictionary = [self prefsDict];
-    dictionary[@"selectedApps"] = apps;
-    [self saveDict:dictionary];
-    notify_post(kZLDChangedNotification);
+- (id)appCountText:(PSSpecifier *)specifier {
+    NSUInteger count = [self selectedApps].count;
+    return count > 0 ? [NSString stringWithFormat:@"已选 %lu 个", (unsigned long)count] : @"未选择";
 }
 
 #pragma mark - Specifier 构造
@@ -126,24 +101,6 @@ static const char *const kZLDChangedNotification = "com.zhenlingdongisland/Reloa
     return spec;
 }
 
-#pragma mark - 应用列表
-
-- (NSArray *)installedApplications {
-    LSApplicationWorkspace *workspace = [LSApplicationWorkspace defaultWorkspace];
-    NSArray *proxies = [workspace allApplications] ?: @[];
-    NSMutableArray *result = [NSMutableArray array];
-    for (LSApplicationProxy *proxy in proxies) {
-        NSString *bundleID = proxy.bundleIdentifier;
-        if (bundleID.length == 0) continue;
-        NSString *name = proxy.localizedName.length ? proxy.localizedName : bundleID;
-        [result addObject:@{@"name": name, @"bundleID": bundleID}];
-    }
-    [result sortUsingDescriptors:@[
-        [NSSortDescriptor sortDescriptorWithKey:@"name" ascending:YES]
-    ]];
-    return result;
-}
-
 #pragma mark - Specifiers
 
 - (NSMutableArray *)specifiers {
@@ -153,6 +110,19 @@ static const char *const kZLDChangedNotification = "com.zhenlingdongisland/Reloa
         [specifiers addObject:[self group:@"真灵动岛设置"
                                    footer:@"将所选应用的通知投递到灵动岛展示，使用系统原生灵动岛通道。"]];
         [specifiers addObject:[self switchNamed:@"开启真灵动岛" key:@"enabled" def:YES]];
+
+        [specifiers addObject:[self group:@"选择上岛应用"
+                                   footer:@"进入子页面勾选需要投递到灵动岛的应用。"]];
+        PSSpecifier *appLink = [PSSpecifier preferenceSpecifierNamed:@"应用列表"
+                                                               target:self
+                                                                  set:nil
+                                                                  get:@selector(appCountText:)
+                                                               detail:nil
+                                                                 cell:PSLinkCell
+                                                                 edit:nil];
+        [appLink setProperty:@"AppListController" forKey:@"detail"];
+        [appLink setProperty:@YES forKey:@"isController"];
+        [specifiers addObject:appLink];
 
         [specifiers addObject:[self group:@"灵动岛通知窗口样式选择"
                                    footer:@"三种样式:\n1. 图标+时间+App名称+标题+双行内容(不滚动)\n2. 图标+时间+App名称+标题+单行内容(滚动)\n3. 图标+时间+App名称+标题+内容(同行滚动)"]];
@@ -175,23 +145,14 @@ static const char *const kZLDChangedNotification = "com.zhenlingdongisland/Reloa
         [specifiers addObject:[self switchNamed:@"退后台关灵动岛" key:@"closeOnBackground" def:NO]];
         [specifiers addObject:[self switchNamed:@"拦截后隐藏系统原横幅" key:@"suppressBanner" def:NO]];
 
-        [specifiers addObject:[self group:@"选择需要投递到灵动岛的应用"
-                                   footer:@"只有在此勾选的应用, 其通知才会被拦截并投递到灵动岛。"]];
-        for (NSDictionary *app in [self installedApplications]) {
-            PSSpecifier *spec = [PSSpecifier preferenceSpecifierNamed:app[@"name"]
-                                                               target:self
-                                                                  set:@selector(setAppEnabled:specifier:)
-                                                                  get:@selector(isAppEnabled:)
-                                                               detail:nil
-                                                                 cell:PSSwitchCell
-                                                                 edit:nil];
-            [spec setProperty:app[@"bundleID"] forKey:@"bundleID"];
-            [specifiers addObject:spec];
-        }
-
         _specifiers = specifiers;
     }
     return _specifiers;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"真灵动岛";
 }
 
 @end

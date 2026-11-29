@@ -2,33 +2,85 @@
 // 真灵动岛 (ZhenLingDongIsland) — SpringBoard 注入插件
 // 目标: iPhone 14 Pro Max / iOS 16.1.1 / Dopamine rootless
 //
-// 工作流程:
-//   1. 拦截 BulletinBoard / SpringBoard 收到的通知
-//   2. 仅处理「设置中勾选过的应用」
-//   3. 把通知元数据交给系统原生灵动岛通道(Live Activity / 通知 presenter)
-//      —— 本工程不绘制任何自定义胶囊视图; 原生通道不可用时回退到系统原横幅
+// 流程:
+//   1. 动态 hook 通知展示入口(按方法特征匹配, 不依赖固定方法名)
+//   2. 仅处理「设置中勾选过的应用」, 提取标题 / 正文 / bundleID
+//   3. 交给系统原生灵动岛通道(对接点见 ZLDIslandPresenter)
+//      —— 本插件不绘制任何自定义胶囊视图; 通道未命中时回退系统原横幅
+//   4. 诊断日志与私有接口探测写入 /var/mobile/Library/Logs/ZhenLingDongIsland/
 // ============================================================================
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
 #import <notify.h>
-
-// 私有框架类不导入头文件, 全部运行时解析, 保证编译期不依赖 class-dump 结果
-@class BBBulletin;
+#import <CoreFoundation/CoreFoundation.h>
 
 static NSString *const kZLDPath = @"/var/mobile/Library/Preferences/com.zhenlingdongisland.plist";
-static NSString *const ZLDPrefsChangedNotification = @"com.zhenlingdongisland/ReloadPrefs";
+static NSString *const kZLDLogDir = @"/var/mobile/Library/Logs/ZhenLingDongIsland";
+static NSString *const kZLDLogFile = @"/var/mobile/Library/Logs/ZhenLingDongIsland/zld.log";
+static NSString *const kZLDApiFile = @"/var/mobile/Library/Logs/ZhenLingDongIsland/api.txt";
+static const char *const kZLDChangedNotification = "com.zhenlingdongisland/ReloadPrefs";
 
-// ----------------------------------------------------------------------------
-// 设置读取(与 Preferences 包读写同一份 plist)
-// ----------------------------------------------------------------------------
+#pragma mark - 诊断日志
+
+@interface ZLDLogger : NSObject
++ (void)setup;
++ (void)log:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2);
+@end
+
+@implementation ZLDLogger
+
++ (void)setup {
+    [[NSFileManager defaultManager] createDirectoryAtPath:kZLDLogDir
+                             withIntermediateDirectories:YES
+                                              attributes:nil
+                                                   error:NULL];
+}
+
++ (void)writeText:(NSString *)text {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:kZLDLogDir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    NSDictionary *attrs = [fm attributesOfItemAtPath:kZLDLogFile error:NULL];
+    if (attrs && [attrs fileSize] > 400 * 1024) {
+        [fm removeItemAtPath:kZLDLogFile error:NULL];
+    }
+    if (![fm fileExistsAtPath:kZLDLogFile]) {
+        [fm createFileAtPath:kZLDLogFile contents:nil attributes:nil];
+    }
+
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:kZLDLogFile];
+    if (!handle) return;
+    @try {
+        [handle seekToEndOfFile];
+        [handle writeData:[text dataUsingEncoding:NSUTF8StringEncoding]];
+    } @catch (NSException *exception) {
+    } @finally {
+        [handle closeFile];
+    }
+}
+
++ (void)log:(NSString *)format, ... {
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    [self writeText:[NSString stringWithFormat:@"[%@] %@\n", [NSDate date], message]];
+}
+
+@end
+
+#pragma mark - 设置读取
+
 @interface ZLDConfig : NSObject
 + (NSDictionary *)prefs;
 + (void)reload;
 + (BOOL)enabled;
-+ (NSInteger)style;                 // 0 标准 / 1 紧凑 / 2 迷你
-+ (NSInteger)tapAction;             // 0 打开应用 / 1 快捷回复 / 2 忽略
-+ (NSInteger)pullAction;           // 0 默认事件 / 1 快捷回复 / 2 无
++ (NSInteger)style;
++ (NSInteger)tapAction;
++ (NSInteger)pullAction;
 + (BOOL)disableLandscape;
 + (BOOL)hideAfterScroll;
 + (double)scrollSpeed;
@@ -45,7 +97,7 @@ static NSString *const ZLDPrefsChangedNotification = @"com.zhenlingdongisland/Re
 }
 
 + (void)reload {
-    // 每次读取直接解析 plist 文件, 这里保留接口便于后续加内存缓存
+    // 每次读取直接解析 plist, 这里保留接口便于后续加缓存
 }
 
 + (BOOL)enabled {
@@ -55,7 +107,7 @@ static NSString *const ZLDPrefsChangedNotification = @"com.zhenlingdongisland/Re
 
 + (NSInteger)style {
     id v = [self.prefs objectForKey:@"style"];
-    return v ? [v integerValue] : 2; // 默认迷你
+    return v ? [v integerValue] : 2;
 }
 
 + (NSInteger)tapAction {
@@ -94,7 +146,6 @@ static NSString *const ZLDPrefsChangedNotification = @"com.zhenlingdongisland/Re
 }
 
 + (BOOL)shouldSuppressBanner {
-    // 拦截后是否同时隐藏系统原横幅; 默认保留原横幅作为兜底
     id v = [self.prefs objectForKey:@"suppressBanner"];
     return v ? [v boolValue] : NO;
 }
@@ -107,187 +158,251 @@ static NSString *const ZLDPrefsChangedNotification = @"com.zhenlingdongisland/Re
 
 @end
 
-// ----------------------------------------------------------------------------
-// 通知元数据提取(全部走 KVC, 避免编译期依赖 BulletinBoard 私有头)
-// ----------------------------------------------------------------------------
-static NSString *ZLDKey(id obj, NSString *key) {
-    if (!obj) return nil;
-    id v = [obj valueForKey:key];
-    return [v isKindOfClass:[NSString class]] ? v : nil;
+#pragma mark - 取值工具(多候选 selector, 运行时解析)
+
+static id ZLDObjectValue(id object, NSArray<NSString *> *selectors) {
+    if (!object) return nil;
+    for (NSString *name in selectors) {
+        SEL selector = NSSelectorFromString(name);
+        if ([object respondsToSelector:selector]) {
+            @try {
+                return ((id (*)(id, SEL))objc_msgSend)(object, selector);
+            } @catch (NSException *exception) {
+                continue;
+            }
+        }
+    }
+    return nil;
 }
 
-static NSDictionary *ZLDPayloadFromBulletin(BBBulletin *bulletin) {
-    NSMutableDictionary *payload = [NSMutableDictionary dictionary];
-
-    NSString *sectionID = ZLDKey(bulletin, @"sectionID");
-    NSString *title     = ZLDKey(bulletin, @"title");
-    NSString *subtitle  = ZLDKey(bulletin, @"subtitle");
-    NSString *message   = ZLDKey(bulletin, @"message");
-    NSString *threadID  = ZLDKey(bulletin, @"threadID");
-    NSString *recordID  = ZLDKey(bulletin, @"recordID");
-
-    payload[@"bundleID"]   = sectionID ?: @"";
-    payload[@"title"]      = title ?: @"";
-    payload[@"subtitle"]   = subtitle ?: @"";
-    payload[@"body"]       = message ?: @"";
-    payload[@"threadID"]   = threadID ?: @"";
-    payload[@"recordID"]   = recordID ?: sectionID ?: @"";
-
-    return [payload copy];
+static NSString *ZLDStringFromObject(id object, NSArray<NSString *> *selectors) {
+    id value = ZLDObjectValue(object, selectors);
+    if ([value isKindOfClass:[NSString class]]) return value;
+    if ([value isKindOfClass:[NSAttributedString class]]) return [(NSAttributedString *)value string];
+    return nil;
 }
 
-// ----------------------------------------------------------------------------
-// 原生灵动岛 presenter
-// 说明: iOS 未公开「把第三方普通通知投递到灵动岛」的 API。越狱环境下只能对接
-// SpringBoard / ActivityKit 的私有 presenter。下面对候选私有类做运行时探测,
-// 类或方法在当前固件上不存在时静默回退, 不会崩溃, 也不会自绘 UI。
-// 私有类名 / selector 需在设备上 class-dump 后在 zld_nativePresentWithPayload 内核对。
-// ----------------------------------------------------------------------------
+#pragma mark - 原生灵动岛 presenter(对接点, 不自绘)
+
 @interface ZLDIslandPresenter : NSObject
-+ (void)presentBulletin:(BBBulletin *)bulletin;
++ (void)presentTitle:(NSString *)title message:(NSString *)message bundleID:(NSString *)bundleID;
++ (void)probeAPI;
 @end
 
 @implementation ZLDIslandPresenter
 
-// 候选私有 presenter 类(仅探测, 不保证 iOS 16.1.1 上存在)
-+ (NSArray *)presenterCandidateClasses {
-    return @[
-        @"SBDynamicIslandPresenter",
-        @"BBSDynamicIslandNotification",
-        @"ATXActivityRequest",
-        @"ATXLiveActivity",
-        @"BAActivity"
-    ];
++ (void)presentTitle:(NSString *)title message:(NSString *)message bundleID:(NSString *)bundleID {
+    // 原生通道对接点: iOS 未开放把普通通知投递进灵动岛的公开 API。
+    // 私有 presenter / Live Activity 类名与 selector 需按 api.txt 在设备上核对后补全。
+    // 补全前不绘制任何自定义视图, 通知回退系统原横幅。
+    [ZLDLogger log:@"presenter 待对接 | bid=%@ title=%@ message=%@", bundleID, title, message];
 }
 
-+ (BOOL)nativeChannelAvailable {
-    for (NSString *name in [self presenterCandidateClasses]) {
-        if (NSClassFromString(name)) return YES;
-    }
-    return NO;
-}
++ (void)probeAPI {
+    @autoreleasepool {
+        NSMutableString *output = [NSMutableString string];
+        [output appendFormat:@"# ZhenLingDongIsland API probe\n# date: %@\n# device: %@ / iOS %@\n\n",
+            [NSDate date],
+            [[UIDevice currentDevice] model],
+            [[UIDevice currentDevice] systemVersion]];
 
-// 原生通道对接点: 把 payload 交给系统 presenter。
-// TODO(设备核对): 用 `class-dump -H /System/Library/SpringBoard.app/SpringBoard`
-// 以及对 ActivityKit 私有头核对真实类名与 selector 后, 在此处完成消息调用。
-+ (BOOL)zld_nativePresentWithPayload:(NSDictionary *)payload
-                            config:(NSDictionary *)config {
-    Class presenter = Nil;
-    for (NSString *name in [self presenterCandidateClasses]) {
-        presenter = NSClassFromString(name);
-        if (presenter) break;
-    }
-    if (!presenter) return NO;
+        NSArray *frameworks = [[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:@"/System/Library/PrivateFrameworks" error:NULL];
+        for (NSString *framework in frameworks) {
+            if ([framework.lowercaseString containsString:@"island"]) {
+                [output appendFormat:@"framework: %@\n", framework];
+            }
+        }
+        [output appendString:@"\n"];
 
-    // 当前固件未核对到稳定的公开私有 selector, 这里只组装好参数并返回 NO,
-    // 由调用方回退到系统原横幅, 避免向未知方法发消息导致 SpringBoard 崩溃。
-    // 核对完成后在此处补全:
-    //   [presenter performSelector:@selector(...) withObject:payload ...];
-    return NO;
-}
+        int classCount = objc_getClassList(NULL, 0);
+        if (classCount > 0) {
+            Class *classes = (Class *)malloc(sizeof(Class) * classCount);
+            if (classes) {
+                classCount = objc_getClassList(classes, classCount);
+                NSMutableArray<NSString *> *names = [NSMutableArray array];
+                for (int i = 0; i < classCount; i++) {
+                    NSString *name = NSStringFromClass(classes[i]);
+                    if ([name.lowercaseString containsString:@"island"]) [names addObject:name];
+                }
+                free(classes);
 
-+ (void)presentBulletin:(BBBulletin *)bulletin {
-    NSDictionary *payload = ZLDPayloadFromBulletin(bulletin);
-    if (payload[@"bundleID"] == nil || [payload[@"bundleID"] isEqualToString:@""]) return;
+                [names sortUsingSelector:@selector(compare:)];
+                for (NSString *name in names) {
+                    Class cls = objc_getClass(name.UTF8String);
+                    [output appendFormat:@"\nclass %@\n", name];
+                    unsigned int methodCount = 0;
+                    Method *methods = class_copyMethodList(cls, &methodCount);
+                    for (unsigned int i = 0; i < methodCount; i++) {
+                        [output appendFormat:@"  - %s\n", sel_getName(method_getName(methods[i]))];
+                    }
+                    if (methods) free(methods);
+                }
+            }
+        }
 
-    // 横屏禁用检查
-    if ([ZLDConfig disableLandscape]) {
-        UIInterfaceOrientation ori = [UIApplication sharedApplication].statusBarOrientation;
-        if (UIInterfaceOrientationIsLandscape(ori)) return;
-    }
-
-    NSMutableDictionary *config = [NSMutableDictionary dictionary];
-    config[@"style"]            = @([ZLDConfig style]);
-    config[@"tapAction"]        = @([ZLDConfig tapAction]);
-    config[@"pullAction"]       = @([ZLDConfig pullAction]);
-    config[@"hideAfterScroll"]  = @([ZLDConfig hideAfterScroll]);
-    config[@"scrollSpeed"]      = @([ZLDConfig scrollSpeed]);
-    config[@"dwellDuration"]     = @([ZLDConfig dwellDuration]);
-    config[@"closeOnBackground"] = @([ZLDConfig closeOnBackground]);
-
-    NSDictionary *fullPayload = @{
-        @"bulletin": payload,
-        @"config":   config
-    };
-
-    BOOL delivered = [self zld_nativePresentWithPayload:fullPayload config:config];
-    if (!delivered) {
-        // 回退: 不做任何自定义绘制, 通知继续走系统原生通道
-        NSLog(@"[ZLDIsland] native channel unavailable, fallback to system banner: %@", payload[@"bundleID"]);
+        NSError *error = nil;
+        [output writeToFile:kZLDApiFile atomically:YES encoding:NSUTF8StringEncoding error:&error];
+        [ZLDLogger log:@"API 探测写入 %@ (%@)", kZLDApiFile, error ? error.localizedDescription : @"成功"];
     }
 }
 
 @end
 
-// ----------------------------------------------------------------------------
-// 通知拦截
-// 不同 iOS 版本 / SpringBoard 构建上, 通知入口方法名可能不同。这里 hook 多个
-// 候选入口, 并用 recordID 去重, 避免同一条通知被重复处理。
-// ----------------------------------------------------------------------------
-static NSMutableSet *ZLDProcessedIDs(void) {
-    static NSMutableSet *set;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ set = [NSMutableSet set]; });
-    return set;
-}
+#pragma mark - 通知解析与分发
 
-// 仅判断: 总开关开启 且 该应用在勾选列表中
-static BOOL ZLDBulletinMatches(BBBulletin *bulletin) {
-    if (![ZLDConfig enabled]) return NO;
-    NSDictionary *payload = ZLDPayloadFromBulletin(bulletin);
-    NSString *bundleID = payload[@"bundleID"];
-    return [ZLDConfig isAppSelected:bundleID];
-}
+@interface ZLDNotificationBridge : NSObject
+@end
 
-// 去重: 首次处理返回 YES 并记录 recordID; 重复通知返回 NO
-static BOOL ZLDMarkProcessed(BBBulletin *bulletin) {
-    NSDictionary *payload = ZLDPayloadFromBulletin(bulletin);
-    NSString *recordID = payload[@"recordID"];
-    if (recordID.length == 0) return YES;
-    if ([ZLDProcessedIDs() containsObject:recordID]) return NO;
-    [ZLDProcessedIDs() addObject:recordID];
-    return YES;
-}
+@implementation ZLDNotificationBridge
 
-static void ZLDHandleBulletin(BBBulletin *bulletin) {
-    if (!ZLDBulletinMatches(bulletin)) return;
-    if (!ZLDMarkProcessed(bulletin)) return;
-    [ZLDIslandPresenter presentBulletin:bulletin];
-}
++ (void)handleRequest:(id)request {
+    @autoreleasepool {
+        if (![ZLDConfig enabled] || !request) return;
 
-%hook SBUserNotificationManager
+        id content = ZLDObjectValue(request, @[@"content"]);
+        NSString *title = ZLDStringFromObject(content, @[@"title", @"header"]);
+        NSString *message = ZLDStringFromObject(content, @[@"message", @"body"]);
+        if (message.length == 0) message = ZLDStringFromObject(content, @[@"subtitle"]);
+        if (message.length == 0) { message = title; title = nil; }
+        if (message.length == 0) return;
+        if (title.length == 0) title = @"新通知";
 
-- (void)addBulletin:(BBBulletin *)arg1 {
-    if (ZLDBulletinMatches(arg1)) {
-        ZLDHandleBulletin(arg1);
-        if ([ZLDConfig shouldSuppressBanner]) return; // 拦截原横幅
+        NSString *bundleID = ZLDStringFromObject(request,
+            @[@"bundleIdentifier", @"sectionIdentifier",
+              @"topIconBundleIdentifier", @"applicationBundleIdentifier"]);
+        if (bundleID.length == 0) bundleID = ZLDStringFromObject(content, @[@"bundleIdentifier"]);
+        if (bundleID.length == 0) {
+            [ZLDLogger log:@"未取到 bundleID, 跳过该通知"];
+            return;
+        }
+
+        if (![ZLDConfig isAppSelected:bundleID]) {
+            [ZLDLogger log:@"应用未勾选, 跳过 %@", bundleID];
+            return;
+        }
+
+        static NSString *lastKey = nil;
+        static CFAbsoluteTime lastTime = 0;
+        NSString *key = [NSString stringWithFormat:@"%@|%@|%@", bundleID, title, message];
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (lastKey && [lastKey isEqualToString:key] && now - lastTime < 1.5) return;
+        lastKey = key;
+        lastTime = now;
+
+        [ZLDLogger log:@"命中通知 %@ | %@ | %@", bundleID, title, message];
+        [ZLDIslandPresenter presentTitle:title message:message bundleID:bundleID];
     }
-    %orig;
 }
 
-- (void)addBulletin:(BBBulletin *)arg1 fromSectionID:(NSString *)sectionID {
-    if (ZLDBulletinMatches(arg1)) {
-        ZLDHandleBulletin(arg1);
-        if ([ZLDConfig shouldSuppressBanner]) return;
+@end
+
+#pragma mark - 动态 hook 安装
+
+static NSMutableDictionary<NSString *, NSValue *> *gOriginalIMPs = nil;
+
+static BOOL ZLDLooksLikeNotificationPresenter(NSString *selectorName) {
+    if ([selectorName rangeOfString:@"Request"].location == NSNotFound) return NO;
+    NSArray<NSString *> *prefixes = @[@"present", @"post", @"show", @"insert",
+                                       @"display", @"_present", @"_post"];
+    for (NSString *prefix in prefixes) {
+        if ([selectorName hasPrefix:prefix]) return YES;
     }
-    %orig;
+    return NO;
 }
 
-%end
+static void ZLDInstallNotificationHooks(void) {
+    gOriginalIMPs = [NSMutableDictionary dictionary];
 
-// 备用入口说明: 部分固件上通知会先经过 BBBulletinRequest / BBSectionInfo 投递。
-// 这一路径的对象类型与 BBBulletin 不同, 需在设备 class-dump 核对后再补 hook,
-// 此处不注册, 避免误处理。
+    NSArray<NSString *> *classNames = @[
+        @"SBNotificationBannerDestination",
+        @"SBBannerManager",
+        @"SBNotificationCenterController",
+        @"NCNotificationDispatcher",
+        @"SBUserNotificationAlert",
+        @"SBUserNotificationManager"
+    ];
+
+    for (NSString *className in classNames) {
+        Class cls = objc_getClass(className.UTF8String);
+        if (!cls) {
+            [ZLDLogger log:@"未找到类 %@, 跳过", className];
+            continue;
+        }
+
+        unsigned int methodCount = 0;
+        Method *methods = class_copyMethodList(cls, &methodCount);
+        if (!methods) continue;
+
+        for (unsigned int i = 0; i < methodCount; i++) {
+            SEL selector = method_getName(methods[i]);
+            NSString *selectorName = NSStringFromSelector(selector);
+
+            if (!ZLDLooksLikeNotificationPresenter(selectorName)) continue;
+            if (method_getNumberOfArguments(methods[i]) != 3) continue;
+
+            const char *returnType = method_copyReturnType(methods[i]);
+            BOOL returnsVoid = (returnType && returnType[0] == 'v');
+            if (returnType) free((void *)returnType);
+            if (!returnsVoid) continue;
+
+            NSString *key = [className stringByAppendingFormat:@".%@", selectorName];
+            if (gOriginalIMPs[key]) continue;
+
+            IMP original = method_getImplementation(methods[i]);
+            gOriginalIMPs[key] = [NSValue valueWithPointer:(void *)original];
+
+            id block = ^(id target, id argument) {
+                @try {
+                    [ZLDNotificationBridge handleRequest:argument];
+                } @catch (NSException *exception) {
+                    [ZLDLogger log:@"hook %@ 异常: %@", selectorName, exception];
+                }
+                NSValue *value = gOriginalIMPs[key];
+                IMP originalIMP = value ? (IMP)value.pointerValue : NULL;
+                if (originalIMP) {
+                    ((void (*)(id, SEL, id))originalIMP)(target, selector, argument);
+                }
+            };
+
+            method_setImplementation(methods[i], imp_implementationWithBlock(block));
+            [ZLDLogger log:@"已 hook %@", key];
+        }
+
+        free(methods);
+    }
+}
+
+#pragma mark - 设置变化监听
+
+static void ZLDPreferencesCallback(CFNotificationCenterRef center, void *observer,
+                                   CFStringRef name, const void *object,
+                                   CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [ZLDConfig reload];
+        [ZLDLogger log:@"设置已更新"];
+    });
+}
+
+static void ZLDInstallObservers(void) {
+    CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
+    CFNotificationCenterAddObserver(center, NULL, ZLDPreferencesCallback,
+        (__bridge CFStringRef)@(kZLDChangedNotification), NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately);
+}
+
+#pragma mark - 入口
 
 %ctor {
-    // 监听 Preferences 修改, 重新读取设置
-    notify_handler_t handler = ^(int token) {
-        [ZLDConfig reload];
-    };
-    int token;
-    notify_register_dispatch([ZLDPrefsChangedNotification UTF8String], &token,
-                             dispatch_get_main_queue(), handler);
+    @autoreleasepool {
+        [ZLDLogger setup];
+        [ZLDLogger log:@"真灵动岛 已加载到 %@", [[NSBundle mainBundle] bundleIdentifier]];
+        ZLDInstallNotificationHooks();
+        ZLDInstallObservers();
 
-    [ZLDConfig reload];
-    NSLog(@"[ZLDIsland] tweak loaded (SpringBoard)");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [ZLDIslandPresenter probeAPI];
+        });
+    }
 }
