@@ -101,8 +101,8 @@ static NSString *const ZLDPrefsChangedNotification = @"com.zhenlingdongisland/Re
 
 + (BOOL)isAppSelected:(NSString *)bundleID {
     if (bundleID.length == 0) return NO;
-    NSArray *apps = [self.prefs arrayForKey:@"selectedApps"];
-    return apps ? [apps containsObject:bundleID] : NO;
+    id apps = [self.prefs objectForKey:@"selectedApps"];
+    return [apps isKindOfClass:[NSArray class]] ? [apps containsObject:bundleID] : NO;
 }
 
 @end
